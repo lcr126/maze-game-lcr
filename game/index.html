@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember Maze — a lantern maze game</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="hud">
+    <div class="brand">EMBER MAZE</div>
+    <div class="stat"><span class="label">TIME</span><span id="hud-time">00:00.0</span></div>
+    <div class="stat"><span class="label">STEPS</span><span id="hud-steps">0</span></div>
+    <div class="stat"><span class="label">EMBERS</span><span id="hud-embers">0 / 0</span></div>
+    <div class="stat"><span class="label">LEVEL</span><span id="hud-level">1 / 4</span></div>
+    <div class="stat"><span class="label">SCORE</span><span id="hud-score">0</span></div>
+    <button id="btn-sound" type="button" title="Mute (M)">SOUND ON</button>
+    <button id="btn-restart" type="button" title="Restart level (R)">RESTART</button>
+  </header>
+  <main id="stage">
+    <div id="board-wrap">
+      <canvas id="board" width="960" height="640"></canvas>
+      <div id="overlay" class="overlay">
+        <div id="overlay-card"></div>
+      </div>
+    </div>
+    <aside id="side">
+      <div class="panel">
+        <h2>MAP</h2>
+        <canvas id="minimap" width="220" height="220"></canvas>
+        <p class="hint">The map fills in as you explore. The green gate is the exit.</p>
+      </div>
+      <div class="panel">
+        <h2>HOW TO PLAY</h2>
+        <ul>
+          <li><b>WASD / arrows</b> — walk</li>
+          <li><b>Click a cell</b> — walk there</li>
+          <li>Collect every ember, then reach the green gate.</li>
+          <li><b>P</b> pause &nbsp; <b>R</b> restart level &nbsp; <b>M</b> mute</li>
+          <li>Four mazes. Fast and few steps scores more.</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h2>RUN</h2>
+        <div id="run-log" class="run-log">No levels cleared yet.</div>
+      </div>
+    </aside>
+  </main>
+  <footer id="foot">An original game. No network, no accounts — it plays from its own files.</footer>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
