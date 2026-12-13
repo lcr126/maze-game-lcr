@@ -1,273 +1,269 @@
-// Ember Maze — game state, input and the main loop.
-// The player carries a lantern through a fresh maze on every level,
-// collects embers, and reaches the marked green exit gate.
+// Game state and loop for Lantern Maze.
+//
+// Flow: title -> playing -> (level clear) -> next level -> victory.
+// The player moves one cell at a time with arrows/WASD, by clicking a
+// neighbouring cell, or with the on-screen arrows. Every step costs a
+// move; the clock runs from the first step of level 1. Embers are worth
+// points; finishing a level banks a time bonus against its shortest
+// path. Best totals are kept in localStorage.
 
-import { mulberry32, generateMaze, bfsDistances, findPath, DIRS } from './maze.js';
+import { buildMaze, pathLength } from './maze.js';
+import { drawMaze, drawMinimap, TILE } from './render.js';
 import { SoundBank } from './audio.js';
 
 export const LEVELS = [
-  { rows: 11, cols: 15, embers: 8, par: 45 },
-  { rows: 15, cols: 21, embers: 12, par: 90 },
-  { rows: 19, cols: 25, embers: 16, par: 150 },
-  { rows: 21, cols: 31, embers: 20, par: 220 },
+  // Level 1 seed chosen so all 3 embers can be collected before the
+  // exit: with the first seed (20261212) the only route to the last
+  // ember ran through the exit cell, which ends the level early.
+  { cols: 11, rows: 11, seed: 20261219, light: 3.2, par: 40 },
+  { cols: 15, rows: 15, seed: 20261213, light: 3.0, par: 90 },
+  { cols: 19, rows: 19, seed: 20261214, light: 2.8, par: 160 },
 ];
 
-const STEP_MS = 150; // milliseconds per cell while walking
+const BEST_KEY = 'lantern-maze-best-v1';
 
 export class Game {
-  constructor(hooks) {
-    this.hooks = hooks; // { onHud, onLevelDone, onWin, onPause }
-    this.sound = new SoundBank();
+  constructor(canvas, minimap, hud) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.mapCanvas = minimap;
+    this.mapCtx = minimap.getContext('2d');
+    this.hud = hud;
+    this.sounds = new SoundBank();
+    this.screen = 'title'; // title | playing | clear | victory
     this.levelIndex = 0;
-    this.score = 0;
-    this.totalSteps = 0;
-    this.totalTimeMs = 0;
-    this.runLog = [];
-    this.resetRun();
-  }
-
-  resetRun() {
-    this.levelIndex = 0;
-    this.score = 0;
-    this.totalSteps = 0;
-    this.totalTimeMs = 0;
-    this.runLog = [];
-    this.state = 'title'; // title | playing | paused | levelDone | won
-    this.loadLevel(0);
-  }
-
-  loadLevel(index) {
-    const spec = LEVELS[index];
-    const seed = (Date.now() % 2147483647) ^ (index * 2654435761);
-    const rand = mulberry32(seed);
-    const open = generateMaze(spec.rows, spec.cols, rand);
-    const dist = bfsDistances(open, spec.rows, spec.cols, 0, 0);
-    // Exit is the cell farthest from the start, so the way out is a real trek.
-    let exit = [0, 0];
-    let best = -1;
-    for (let r = 0; r < spec.rows; r++) {
-      for (let c = 0; c < spec.cols; c++) {
-        if (dist[r][c] > best) { best = dist[r][c]; exit = [r, c]; }
-      }
-    }
-    // Scatter embers on floor cells away from the start and the exit.
-    const embers = new Set();
-    let guard = 0;
-    while (embers.size < spec.embers && guard < 5000) {
-      guard++;
-      const r = Math.floor(rand() * spec.rows);
-      const c = Math.floor(rand() * spec.cols);
-      if ((r === 0 && c === 0) || (r === exit[0] && c === exit[1])) continue;
-      if (dist[r][c] < 3) continue;
-      embers.add(`${r},${c}`);
-    }
-    this.rows = spec.rows;
-    this.cols = spec.cols;
-    this.open = open;
-    this.exit = exit;
-    this.embers = embers;
-    this.embersTotal = embers.size;
+    this.maze = null;
+    this.player = { x: 1, y: 1 };
+    this.seen = null;
+    this.moves = 0;
     this.embersGot = 0;
-    this.visited = Array.from({ length: spec.rows }, () => new Array(spec.cols).fill(false));
-    this.visited[0][0] = true;
-    this.player = { r: 0, c: 0, pr: 0, pc: 0, moving: false, moveT: 0, fromR: 0, fromC: 0, toR: 0, toC: 0 };
-    this.queue = []; // mouse path: cells to walk, in order
-    this.dir = null; // held keyboard direction {dr, dc, bit}
-    this.steps = 0;
-    this.levelTimeMs = 0;
-    this.levelStarted = false;
-    this.par = spec.par;
+    this.embersTotal = 0;
+    this.score = 0;
+    this.startedAt = 0;
+    this.elapsedMs = 0;
+    this.levelStartedAt = 0;
+    this.levelMoves = 0;
+    this.best = this.loadBest();
+    this.raf = 0;
+    this.lastTs = 0;
+    this.path = []; // click-to-move queue of cells
+    this.onClear = null;
+    this.onWin = null;
   }
 
-  start() {
-    if (this.state === 'title' || this.state === 'won') this.resetRun();
-    this.state = 'playing';
-    this.hooks.onHud(this.snapshot());
-  }
-
-  nextLevel() {
-    this.levelIndex++;
-    if (this.levelIndex >= LEVELS.length) return;
-    this.loadLevel(this.levelIndex);
-    this.state = 'playing';
-    this.hooks.onHud(this.snapshot());
-  }
-
-  togglePause() {
-    if (this.state === 'playing') {
-      this.state = 'paused';
-      this.hooks.onPause(true);
-    } else if (this.state === 'paused') {
-      this.state = 'playing';
-      this.hooks.onPause(false);
+  loadBest() {
+    try {
+      const raw = localStorage.getItem(BEST_KEY);
+      if (!raw) return null;
+      const b = JSON.parse(raw);
+      if (typeof b.ms === 'number' && typeof b.score === 'number') return b;
+    } catch {
+      // no stored best
     }
+    return null;
   }
 
-  restartLevel() {
-    this.loadLevel(this.levelIndex);
-    this.state = 'playing';
-    this.hooks.onHud(this.snapshot());
-  }
-
-  toggleMute() {
-    const muted = this.sound.toggleMute();
-    this.hooks.onHud(this.snapshot());
-    return muted;
-  }
-
-  snapshot() {
-    return {
-      state: this.state,
-      level: this.levelIndex + 1,
-      levels: LEVELS.length,
-      timeMs: this.totalTimeMs + this.levelTimeMs,
-      steps: this.totalSteps,
-      embersGot: this.embersGot,
-      embersTotal: this.embersTotal,
-      score: this.score,
-      muted: this.sound.muted,
-      runLog: this.runLog.slice(),
-    };
-  }
-
-  // --- input ---
-
-  keyDown(key) {
-    const k = key.toLowerCase();
-    if (k === 'p' || k === 'escape') { this.togglePause(); return; }
-    if (k === 'm') { this.toggleMute(); return; }
-    if (k === 'r') { this.restartLevel(); return; }
-    if (this.state !== 'playing') return;
-    const map = {
-      arrowup: { dr: -1, dc: 0 }, w: { dr: -1, dc: 0 },
-      arrowdown: { dr: 1, dc: 0 }, s: { dr: 1, dc: 0 },
-      arrowleft: { dr: 0, dc: -1 }, a: { dr: 0, dc: -1 },
-      arrowright: { dr: 0, dc: 1 }, d: { dr: 0, dc: 1 },
-    };
-    const dir = map[k];
-    if (!dir) return;
-    this.queue = []; // keyboard takes over from a mouse path
-    this.dir = dir;
-    this.levelStarted = true;
-  }
-
-  keyUp(key) {
-    const k = key.toLowerCase();
-    const map = {
-      arrowup: 'u', w: 'u', arrowdown: 'd', s: 'd',
-      arrowleft: 'l', a: 'l', arrowright: 'r', d: 'r',
-    };
-    const want = map[k];
-    if (!want) return;
-    const cur = this.dir;
-    if (!cur) return;
-    const curKey = cur.dr === -1 ? 'u' : cur.dr === 1 ? 'd' : cur.dc === -1 ? 'l' : 'r';
-    if (curKey === want) this.dir = null;
-  }
-
-  clickCell(r, c) {
-    if (this.state !== 'playing') return;
-    if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) return;
-    const path = findPath(this.open, this.rows, this.cols,
-      this.player.r, this.player.c, r, c);
-    if (path && path.length > 0) {
-      this.queue = path;
-      this.dir = null;
-      this.levelStarted = true;
-    }
-  }
-
-  // --- update ---
-
-  update(dtMs) {
-    if (this.state !== 'playing') return;
-    if (this.levelStarted) this.levelTimeMs += dtMs;
-    const p = this.player;
-    if (p.moving) {
-      p.moveT += dtMs;
-      const t = Math.min(1, p.moveT / STEP_MS);
-      p.r = p.fromR + (p.toR - p.fromR) * t;
-      p.c = p.fromC + (p.toC - p.fromC) * t;
-      if (t >= 1) {
-        p.r = p.toR;
-        p.c = p.toC;
-        p.moving = false;
-        this.arrive(p.toR, p.toC);
+  saveBest() {
+    const total = { ms: this.elapsedMs, score: this.score, moves: this.moves };
+    if (!this.best || total.score > this.best.score ||
+      (total.score === this.best.score && total.ms < this.best.ms)) {
+      this.best = total;
+      try {
+        localStorage.setItem(BEST_KEY, JSON.stringify(total));
+      } catch {
+        // storage unavailable
       }
+    }
+  }
+
+  startLevel(index) {
+    const spec = LEVELS[index];
+    this.levelIndex = index;
+    this.maze = buildMaze(spec.cols, spec.rows, spec.seed);
+    this.player = { ...this.maze.start };
+    this.seen = new Uint8Array(this.maze.w * this.maze.h);
+    this.levelMoves = 0;
+    this.path = [];
+    this.markSeen();
+    this.canvas.width = this.maze.w * TILE;
+    this.canvas.height = this.maze.h * TILE;
+    this.levelStartedAt = performance.now();
+    this.screen = 'playing';
+    this.sounds.startHum();
+    this.render(performance.now());
+    this.updateHud();
+  }
+
+  startGame() {
+    this.moves = 0;
+    this.embersGot = 0;
+    this.embersTotal = 0;
+    this.score = 0;
+    this.startedAt = performance.now();
+    this.elapsedMs = 0;
+    this.startLevel(0);
+    this.lastTs = performance.now();
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame((t) => this.loop(t));
+  }
+
+  // Mark the player's cell and its neighbours as explored.
+  markSeen() {
+    const { w, h } = this.maze;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const x = this.player.x + dx;
+        const y = this.player.y + dy;
+        if (x >= 0 && y >= 0 && x < w && y < h) this.seen[y * w + x] = 1;
+      }
+    }
+  }
+
+  canStep(x, y) {
+    const { w, h, walls } = this.maze;
+    return x >= 0 && y >= 0 && x < w && y < h && walls[y * w + x] === 0;
+  }
+
+  step(dx, dy) {
+    if (this.screen !== 'playing') return;
+    const nx = this.player.x + dx;
+    const ny = this.player.y + dy;
+    if (!this.canStep(nx, ny)) {
+      this.sounds.blocked();
       return;
     }
-    let next = null;
-    if (this.queue.length > 0) {
-      next = this.queue.shift();
-    } else if (this.dir) {
-      const nr = p.r + this.dir.dr;
-      const nc = p.c + this.dir.dc;
-      if (this.canStep(p.r, p.c, nr, nc)) next = [nr, nc];
-    }
-    if (next) this.beginStep(next[0], next[1]);
-  }
-
-  canStep(r, c, nr, nc) {
-    if (nr < 0 || nr >= this.rows || nc < 0 || nc >= this.cols) return false;
-    for (const d of DIRS) {
-      if (r + d.dr === nr && c + d.dc === nc) return (this.open[r][c] & d.bit) !== 0;
-    }
-    return false;
-  }
-
-  beginStep(nr, nc) {
-    const p = this.player;
-    if (!this.canStep(p.r, p.c, nr, nc)) {
-      this.sound.bump();
-      this.queue = [];
-      return;
-    }
-    p.fromR = p.r; p.fromC = p.c;
-    p.toR = nr; p.toC = nc;
-    p.moveT = 0;
-    p.moving = true;
-    this.steps++;
-    this.totalSteps++;
-    this.sound.step();
-  }
-
-  arrive(r, c) {
-    this.visited[r][c] = true;
-    const key = `${r},${c}`;
-    if (this.embers.has(key)) {
-      this.embers.delete(key);
-      this.embersGot++;
-      this.score += 10;
-      this.sound.ember();
-    }
-    if (r === this.exit[0] && c === this.exit[1]) {
+    this.player.x = nx;
+    this.player.y = ny;
+    this.moves++;
+    this.levelMoves++;
+    this.sounds.step();
+    this.markSeen();
+    this.collectEmber();
+    if (this.player.x === this.maze.exit.x && this.player.y === this.maze.exit.y) {
       this.finishLevel();
       return;
     }
-    this.hooks.onHud(this.snapshot());
+    this.updateHud();
+  }
+
+  collectEmber() {
+    for (const e of this.maze.embers) {
+      if (!e.taken && e.x === this.player.x && e.y === this.player.y) {
+        e.taken = true;
+        this.embersGot++;
+        this.embersTotal++;
+        this.score += 50;
+        this.sounds.ember();
+      }
+    }
   }
 
   finishLevel() {
-    const seconds = this.levelTimeMs / 1000;
-    const timeBonus = Math.max(0, Math.round(600 - seconds * 5));
-    const stepBonus = Math.max(0, Math.round((this.par * 2 - this.steps) * 2));
-    const gained = timeBonus + stepBonus;
-    this.score += gained;
-    this.totalTimeMs += this.levelTimeMs;
-    this.levelTimeMs = 0;
-    const entry = {
-      level: this.levelIndex + 1,
-      seconds,
-      steps: this.steps,
-      embers: `${this.embersGot}/${this.embersTotal}`,
-      bonus: gained,
-    };
-    this.runLog.push(entry);
-    this.state = this.levelIndex + 1 >= LEVELS.length ? 'won' : 'levelDone';
-    if (this.state === 'won') this.sound.win();
-    else this.sound.exit();
-    this.hooks.onHud(this.snapshot());
-    if (this.state === 'won') this.hooks.onWin(this.snapshot(), entry);
-    else this.hooks.onLevelDone(this.snapshot(), entry);
+    const spec = LEVELS[this.levelIndex];
+    const levelMs = performance.now() - this.levelStartedAt;
+    const best = pathLength(this.maze, this.maze.start, this.maze.exit);
+    const bonus = Math.max(0, (spec.par - this.levelMoves) * 5) +
+      Math.max(0, Math.round((spec.par * 1000 - levelMs) / 100));
+    this.score += bonus;
+    this.sounds.clear();
+    this.sounds.stopHum();
+    this.elapsedMs = performance.now() - this.startedAt;
+    this.screen = 'clear';
+    this.updateHud();
+    if (this.onClear) this.onClear({ level: this.levelIndex + 1, bonus, best, levelMs });
+    if (this.levelIndex + 1 >= LEVELS.length) {
+      this.screen = 'victory';
+      this.saveBest();
+      this.sounds.win();
+      if (this.onWin) this.onWin({ ms: this.elapsedMs, score: this.score, moves: this.moves });
+    }
   }
+
+  nextLevel() {
+    if (this.levelIndex + 1 < LEVELS.length) this.startLevel(this.levelIndex + 1);
+  }
+
+  // Click-to-move: walk the shortest open path to the clicked cell,
+  // one step per animation frame.
+  clickTo(x, y) {
+    if (this.screen !== 'playing') return;
+    const { w, h, walls } = this.maze;
+    if (x < 0 || y < 0 || x >= w || y >= h || walls[y * w + x] === 1) return;
+    const at = (cx, cy) => cy * w + cx;
+    const prev = new Int32Array(w * h).fill(-1);
+    const queue = [{ x: this.player.x, y: this.player.y }];
+    prev[at(this.player.x, this.player.y)] = -2;
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (cur.x === x && cur.y === y) break;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = cur.x + dx;
+        const ny = cur.y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        if (walls[at(nx, ny)] === 1 || prev[at(nx, ny)] !== -1) continue;
+        prev[at(nx, ny)] = at(cur.x, cur.y);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    if (prev[at(x, y)] === -1) return;
+    const cells = [];
+    let cur = { x, y };
+    while (!(cur.x === this.player.x && cur.y === this.player.y)) {
+      cells.push(cur);
+      const p = prev[at(cur.x, cur.y)];
+      cur = { x: p % w, y: Math.floor(p / w) };
+    }
+    cells.reverse();
+    this.path = cells;
+  }
+
+  loop(ts) {
+    if (this.screen === 'playing') {
+      this.elapsedMs = ts - this.startedAt;
+      if (this.path.length > 0) {
+        const next = this.path[0];
+        const dx = Math.sign(next.x - this.player.x);
+        const dy = Math.sign(next.y - this.player.y);
+        this.path.shift();
+        this.step(dx, dy);
+      }
+      this.render(ts);
+      this.updateHud();
+      this.raf = requestAnimationFrame((t) => this.loop(t));
+    } else {
+      this.render(ts);
+    }
+  }
+
+  render(ts) {
+    if (!this.maze) return;
+    const spec = LEVELS[this.levelIndex];
+    drawMaze(this.ctx, this.maze, this.player, this.seen, spec.light, ts);
+    drawMinimap(this.mapCtx, this.maze, this.player, this.seen, 148);
+  }
+
+  updateHud() {
+    const ms = this.screen === 'playing' ? this.elapsedMs : this.elapsedMs;
+    const total = Math.floor(ms / 1000);
+    const mm = String(Math.floor(total / 60)).padStart(2, '0');
+    const ss = String(total % 60).padStart(2, '0');
+    const set = (id, text) => {
+      const el = this.hud[id];
+      if (el) el.textContent = text;
+    };
+    set('time', `${mm}:${ss}`);
+    set('moves', String(this.moves));
+    set('embers', `${this.embersGot}/3`);
+    set('level', `${this.levelIndex + 1}/${LEVELS.length}`);
+    set('score', String(this.score));
+    const best = this.best;
+    set('best', best ? `${fmtMs(best.ms)} · ${best.score} pts` : '—');
+  }
+}
+
+export function fmtMs(ms) {
+  const total = Math.floor(ms / 1000);
+  const mm = String(Math.floor(total / 60)).padStart(2, '0');
+  const ss = String(total % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
 }

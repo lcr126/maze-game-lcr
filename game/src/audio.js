@@ -1,52 +1,93 @@
-// Tiny WebAudio synth for game sounds: no audio files, no network.
-// All sounds are short oscillator blips shaped by a gain envelope.
+// Synthesized sound effects with the Web Audio API: no audio files,
+// no network. A tiny blip synth for footsteps, ember pickups, level
+// clears and victory, plus a soft ambient hum while playing.
+
 export class SoundBank {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    this.hum = null;
   }
 
   ensure() {
     if (!this.ctx) {
-      const Ctor = window.AudioContext || window.webkitAudioContext;
-      if (!Ctor) return false;
-      this.ctx = new Ctor();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume();
-    return true;
   }
 
   toggleMute() {
     this.muted = !this.muted;
+    if (this.muted) this.stopHum();
     return this.muted;
   }
 
-  blip(freq, dur, type, vol, slideTo) {
-    if (this.muted || !this.ensure()) return;
+  // One short oscillator blip with a pitch glide and a quick fade.
+  blip(freqFrom, freqTo, seconds, type = 'sine', gain = 0.12) {
+    if (this.muted) return;
+    this.ensure();
+    if (!this.ctx) return;
     const t0 = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
+    const g = this.ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
-    gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(vol, t0 + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(gain).connect(this.ctx.destination);
+    osc.frequency.setValueAtTime(freqFrom, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(1, freqTo), t0 + seconds);
+    g.gain.setValueAtTime(gain, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + seconds);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
     osc.start(t0);
-    osc.stop(t0 + dur + 0.05);
+    osc.stop(t0 + seconds + 0.02);
   }
 
-  step() { this.blip(190, 0.05, 'triangle', 0.05); }
-  ember() { this.blip(660, 0.12, 'sine', 0.12, 990); }
-  bump() { this.blip(120, 0.07, 'square', 0.06, 80); }
-  exit() {
-    this.blip(523, 0.14, 'sine', 0.12);
-    setTimeout(() => this.blip(659, 0.14, 'sine', 0.12), 110);
-    setTimeout(() => this.blip(784, 0.22, 'sine', 0.14), 220);
+  step() {
+    this.blip(190, 150, 0.07, 'triangle', 0.05);
   }
+
+  blocked() {
+    this.blip(110, 90, 0.09, 'square', 0.04);
+  }
+
+  ember() {
+    this.blip(660, 990, 0.16, 'sine', 0.1);
+    setTimeout(() => this.blip(990, 1320, 0.14, 'sine', 0.08), 70);
+  }
+
+  clear() {
+    const notes = [523, 659, 784, 1047];
+    notes.forEach((n, i) => setTimeout(() => this.blip(n, n, 0.22, 'triangle', 0.1), i * 110));
+  }
+
   win() {
-    [523, 659, 784, 1047].forEach((f, i) =>
-      setTimeout(() => this.blip(f, 0.25, 'sine', 0.13), i * 140));
+    const notes = [523, 659, 784, 1047, 1319, 1568];
+    notes.forEach((n, i) => setTimeout(() => this.blip(n, n, 0.3, 'triangle', 0.1), i * 130));
+  }
+
+  startHum() {
+    if (this.muted) return;
+    this.ensure();
+    if (!this.ctx || this.hum) return;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 55;
+    g.gain.value = 0.015;
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start();
+    this.hum = { osc, g };
+  }
+
+  stopHum() {
+    if (!this.hum) return;
+    try {
+      this.hum.osc.stop();
+    } catch {
+      // already stopped
+    }
+    this.hum = null;
   }
 }

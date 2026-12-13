@@ -1,210 +1,136 @@
-// Canvas rendering for Ember Maze: the board, the lantern glow, the
-// embers, the marked exit gate, and the minimap that fills as you explore.
+// Canvas rendering for Lantern Maze: the main view with a lantern-lit
+// circle of light, and the minimap that fills in as the player explores.
+// The minimap is the "map that fills as you go": a cell appears on it
+// only after the player has stood next to it.
 
-import { NORTH, EAST, SOUTH, WEST } from './maze.js';
+export const TILE = 34;
 
-const WALL = '#2c3a5e';
-const WALL_TOP = '#43578c';
-const FLOOR_A = '#171d31';
-const FLOOR_B = '#131829';
-const TRAIL = 'rgba(255, 179, 71, 0.13)';
-const AMBER = '#ffb347';
-const EMBER = '#ff7a2f';
-const GREEN = '#58d68d';
+export function cellCenter(cx, cy) {
+  return { x: cx * TILE + TILE / 2, y: cy * TILE + TILE / 2 };
+}
 
-export class Renderer {
-  constructor(boardCanvas, miniCanvas) {
-    this.board = boardCanvas;
-    this.bctx = boardCanvas.getContext('2d');
-    this.mini = miniCanvas;
-    this.mctx = miniCanvas.getContext('2d');
-  }
+// Draw the maze, embers, exit and player on ctx. `seen` is a Uint8Array
+// marking which cells the player has observed; unobserved cells render
+// as darkness. `light` is the lantern radius in cells.
+export function drawMaze(ctx, maze, player, seen, light, timeMs) {
+  const { w, h, walls, exit, embers } = maze;
+  const px = player.x * TILE + TILE / 2;
+  const py = player.y * TILE + TILE / 2;
 
-  cellSize(game) {
-    const pad = 26;
-    return Math.min(
-      (this.board.width - pad * 2) / game.cols,
-      (this.board.height - pad * 2) / game.rows,
-    );
-  }
+  ctx.fillStyle = '#07080d';
+  ctx.fillRect(0, 0, w * TILE, h * TILE);
 
-  origin(game) {
-    const cs = this.cellSize(game);
-    return {
-      x: (this.board.width - cs * game.cols) / 2,
-      y: (this.board.height - cs * game.rows) / 2,
-      cs,
-    };
-  }
-
-  draw(game, now) {
-    const ctx = this.bctx;
-    const { x: ox, y: oy, cs } = this.origin(game);
-    ctx.clearRect(0, 0, this.board.width, this.board.height);
-    ctx.fillStyle = '#0a0e1a';
-    ctx.fillRect(0, 0, this.board.width, this.board.height);
-
-    // Floor tiles.
-    for (let r = 0; r < game.rows; r++) {
-      for (let c = 0; c < game.cols; c++) {
-        ctx.fillStyle = (r + c) % 2 === 0 ? FLOOR_A : FLOOR_B;
-        ctx.fillRect(ox + c * cs, oy + r * cs, cs, cs);
-        if (game.visited[r][c]) {
-          ctx.fillStyle = TRAIL;
-          ctx.fillRect(ox + c * cs, oy + r * cs, cs, cs);
-        }
+  // Floor and walls for observed cells only.
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!seen[y * w + x]) continue;
+      if (walls[y * w + x] === 1) {
+        ctx.fillStyle = '#232839';
+        ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
+        ctx.fillStyle = '#2f3650';
+        ctx.fillRect(x * TILE, y * TILE, TILE, 4);
+      } else {
+        ctx.fillStyle = '#12141d';
+        ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
       }
     }
-
-    // Embers.
-    const pulse = 0.65 + 0.35 * Math.sin(now / 260);
-    for (const key of game.embers) {
-      const [r, c] = key.split(',').map(Number);
-      const cx = ox + (c + 0.5) * cs;
-      const cy = oy + (r + 0.5) * cs;
-      const rad = cs * 0.2 * pulse + cs * 0.06;
-      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad * 2.4);
-      g.addColorStop(0, 'rgba(255, 122, 47, 0.9)');
-      g.addColorStop(1, 'rgba(255, 122, 47, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, rad * 2.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = EMBER;
-      ctx.beginPath();
-      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Exit gate: a glowing green doorway, always marked.
-    {
-      const [er, ec] = game.exit;
-      const cx = ox + (ec + 0.5) * cs;
-      const cy = oy + (er + 0.5) * cs;
-      const glow = 0.55 + 0.35 * Math.sin(now / 320);
-      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, cs * 1.1);
-      g.addColorStop(0, `rgba(88, 214, 141, ${0.55 * glow + 0.25})`);
-      g.addColorStop(1, 'rgba(88, 214, 141, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, cs * 1.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = GREEN;
-      ctx.lineWidth = Math.max(2, cs * 0.07);
-      ctx.strokeRect(cx - cs * 0.3, cy - cs * 0.34, cs * 0.6, cs * 0.68);
-      ctx.fillStyle = GREEN;
-      ctx.font = `bold ${Math.max(9, cs * 0.24)}px system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('EXIT', cx, cy - cs * 0.52);
-    }
-
-    // Walls: thick bars with a lighter top edge.
-    ctx.lineCap = 'square';
-    const w = Math.max(3, cs * 0.14);
-    for (let r = 0; r < game.rows; r++) {
-      for (let c = 0; c < game.cols; c++) {
-        const x = ox + c * cs;
-        const y = oy + r * cs;
-        const open = game.open[r][c];
-        ctx.strokeStyle = WALL;
-        ctx.lineWidth = w;
-        if (!(open & NORTH)) this.wallLine(ctx, x, y, x + cs, y);
-        if (!(open & WEST)) this.wallLine(ctx, x, y, x, y + cs);
-        if (r === game.rows - 1 && !(open & SOUTH)) this.wallLine(ctx, x, y + cs, x + cs, y + cs);
-        if (c === game.cols - 1 && !(open & EAST)) this.wallLine(ctx, x + cs, y, x + cs, y + cs);
-      }
-    }
-    // Lighter top edge on horizontal walls, for depth.
-    ctx.strokeStyle = WALL_TOP;
-    ctx.lineWidth = Math.max(1, w * 0.35);
-    for (let r = 0; r < game.rows; r++) {
-      for (let c = 0; c < game.cols; c++) {
-        const x = ox + c * cs;
-        const y = oy + r * cs;
-        if (!(game.open[r][c] & NORTH)) this.wallLine(ctx, x, y + w * 0.22, x + cs, y + w * 0.22);
-      }
-    }
-
-    // Player: a lantern-bearer, an amber orb with a warm glow.
-    {
-      const px = ox + (game.player.c + 0.5) * cs;
-      const py = oy + (game.player.r + 0.5) * cs;
-      const flicker = 0.8 + 0.2 * Math.sin(now / 130) * Math.sin(now / 47);
-      const g = ctx.createRadialGradient(px, py, 0, px, py, cs * 1.6);
-      g.addColorStop(0, `rgba(255, 179, 71, ${0.5 * flicker})`);
-      g.addColorStop(1, 'rgba(255, 179, 71, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(px, py, cs * 1.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = AMBER;
-      ctx.beginPath();
-      ctx.arc(px, py, cs * 0.3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fff3d6';
-      ctx.beginPath();
-      ctx.arc(px - cs * 0.08, py - cs * 0.08, cs * 0.12, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#7a4d12';
-      ctx.lineWidth = Math.max(2, cs * 0.05);
-      ctx.beginPath();
-      ctx.arc(px, py, cs * 0.3, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    this.drawMinimap(game);
   }
 
-  wallLine(ctx, x1, y1, x2, y2) {
+  // Embers (still uncollected) glow orange.
+  for (const e of embers) {
+    if (e.taken || !seen[e.y * w + e.x]) continue;
+    const c = cellCenter(e.x, e.y);
+    const pulse = 0.7 + 0.3 * Math.sin(timeMs / 240 + e.x + e.y);
+    const r = 7 * pulse;
+    const grad = ctx.createRadialGradient(c.x, c.y, 1, c.x, c.y, r + 9);
+    grad.addColorStop(0, 'rgba(255, 170, 60, 0.95)');
+    grad.addColorStop(1, 'rgba(255, 120, 20, 0)');
+    ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-  }
-
-  drawMinimap(game) {
-    const ctx = this.mctx;
-    const W = this.mini.width;
-    const H = this.mini.height;
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#080c17';
-    ctx.fillRect(0, 0, W, H);
-    const cs = Math.min(W / game.cols, H / game.rows);
-    const ox = (W - cs * game.cols) / 2;
-    const oy = (H - cs * game.rows) / 2;
-    for (let r = 0; r < game.rows; r++) {
-      for (let c = 0; c < game.cols; c++) {
-        if (!game.visited[r][c]) continue;
-        ctx.fillStyle = '#3d4c74';
-        ctx.fillRect(ox + c * cs, oy + r * cs, Math.ceil(cs), Math.ceil(cs));
-      }
-    }
-    // Start marker.
-    ctx.fillStyle = AMBER;
-    ctx.fillRect(ox, oy, Math.ceil(cs), Math.ceil(cs));
-    // Exit marker, only once its cell has been seen nearby or always shown
-    // faintly so the goal is findable: draw it when visited or adjacent.
-    const [er, ec] = game.exit;
-    if (game.visited[er][ec] || this.adjacentVisited(game, er, ec)) {
-      ctx.fillStyle = GREEN;
-      ctx.fillRect(ox + ec * cs, oy + er * cs, Math.ceil(cs), Math.ceil(cs));
-    }
-    // Player dot.
-    ctx.fillStyle = '#ffffff';
-    const px = ox + (game.player.c + 0.5) * cs;
-    const py = oy + (game.player.r + 0.5) * cs;
+    ctx.arc(c.x, c.y, r + 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffd27a';
     ctx.beginPath();
-    ctx.arc(px, py, Math.max(2, cs * 0.45), 0, Math.PI * 2);
+    ctx.arc(c.x, c.y, r * 0.55, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  adjacentVisited(game, r, c) {
-    return (
-      (r > 0 && game.visited[r - 1][c]) ||
-      (r + 1 < game.rows && game.visited[r + 1][c]) ||
-      (c > 0 && game.visited[r][c - 1]) ||
-      (c + 1 < game.cols && game.visited[r][c + 1])
-    );
+  // Exit portal: a green ringed doorway, gently pulsing.
+  if (seen[exit.y * w + exit.x]) {
+    const c = cellCenter(exit.x, exit.y);
+    const pulse = 0.75 + 0.25 * Math.sin(timeMs / 300);
+    ctx.strokeStyle = `rgba(90, 230, 150, ${pulse})`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 12, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = `rgba(90, 230, 150, ${0.25 * pulse})`;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#b8ffd4';
+    ctx.font = 'bold 13px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('EXIT', c.x, c.y + 24);
   }
+
+  // Lantern light: a radial gradient centred on the player, dark outside.
+  const lightR = light * TILE;
+  const lightGrad = ctx.createRadialGradient(px, py, TILE * 0.6, px, py, lightR);
+  lightGrad.addColorStop(0, 'rgba(255, 214, 130, 0.10)');
+  lightGrad.addColorStop(0.55, 'rgba(255, 190, 90, 0.05)');
+  lightGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = lightGrad;
+  ctx.fillRect(0, 0, w * TILE, h * TILE);
+
+  // Darkness beyond the lantern: dim everything outside the light disc.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, w * TILE, h * TILE);
+  ctx.arc(px, py, lightR, 0, Math.PI * 2, true);
+  ctx.fillStyle = 'rgba(3, 4, 8, 0.82)';
+  ctx.fill('evenodd');
+  ctx.restore();
+
+  // Player: a little lantern-bearer with a warm glow.
+  const glow = ctx.createRadialGradient(px, py, 2, px, py, 26);
+  glow.addColorStop(0, 'rgba(255, 220, 140, 0.9)');
+  glow.addColorStop(1, 'rgba(255, 180, 60, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(px, py, 26, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffe9b0';
+  ctx.beginPath();
+  ctx.arc(px, py, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#2a2118';
+  ctx.beginPath();
+  ctx.arc(px, py - 2, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// Draw the minimap: explored cells only, player as a dot, exit as a ring.
+export function drawMinimap(ctx, maze, player, seen, size) {
+  const { w, h, walls, exit } = maze;
+  const s = size / Math.max(w, h);
+  ctx.fillStyle = '#0a0b12';
+  ctx.fillRect(0, 0, size, size);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!seen[y * w + x]) continue;
+      ctx.fillStyle = walls[y * w + x] === 1 ? '#2a3049' : '#1a1e2e';
+      ctx.fillRect(x * s, y * s, Math.ceil(s), Math.ceil(s));
+    }
+  }
+  if (seen[exit.y * w + exit.x]) {
+    ctx.strokeStyle = '#5ae696';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(exit.x * s + 1, exit.y * s + 1, s - 2, s - 2);
+  }
+  ctx.fillStyle = '#ffd27a';
+  ctx.beginPath();
+  ctx.arc(player.x * s + s / 2, player.y * s + s / 2, Math.max(3, s * 0.4), 0, Math.PI * 2);
+  ctx.fill();
 }
