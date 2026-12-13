@@ -1,149 +1,131 @@
-// Ember Maze — bootstrap: DOM wiring, HUD, overlays, input and the loop.
-import { Game } from './game.js';
-import { Renderer } from './render.js';
+// Bootstrap for Lantern Maze: wires the canvas, HUD, keyboard, mouse
+// and on-screen buttons to the Game, and swaps the title / playing /
+// clear / victory screens.
+
+import { Game, LEVELS, fmtMs } from './game.js';
+import { TILE } from './render.js';
 
 const $ = (id) => document.getElementById(id);
-const board = $('board');
-const minimap = $('minimap');
-const overlay = $('overlay');
-const overlayCard = $('overlay-card');
 
-const renderer = new Renderer(board, minimap);
+const game = new Game($('board'), $('minimap'), {
+  time: $('hud-time'),
+  moves: $('hud-moves'),
+  embers: $('hud-embers'),
+  level: $('hud-level'),
+  score: $('hud-score'),
+  best: $('hud-best'),
+});
 
-function fmtTime(ms) {
-  const total = Math.max(0, ms) / 1000;
-  const m = Math.floor(total / 60);
-  const s = total - m * 60;
-  return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`;
+function showScreen(name) {
+  for (const id of ['screen-title', 'screen-clear', 'screen-victory']) {
+    $(id).classList.toggle('hidden', id !== `screen-${name}`);
+  }
+  $('board-wrap').classList.toggle('dimmed', name !== 'playing');
 }
 
-function showOverlay(html) {
-  overlayCard.innerHTML = html;
-  overlay.classList.remove('hidden');
+function showTitle() {
+  game.screen = 'title';
+  showScreen('title');
+  $('title-best').textContent = game.best
+    ? `Best run: ${fmtMs(game.best.ms)} · ${game.best.score} pts`
+    : 'No runs yet — light the lantern and go.';
 }
 
-function hideOverlay() {
-  overlay.classList.add('hidden');
-}
+$('btn-start').addEventListener('click', () => {
+  game.sounds.ensure();
+  showScreen('playing');
+  game.startGame();
+});
 
-function titleHtml() {
-  return `
-    <h1>EMBER MAZE</h1>
-    <p class="big">Carry your lantern through four mazes.</p>
-    <p>Collect every ember, then find the green <b>EXIT</b> gate.
-    The map on the right fills in as you explore — dark cells are places
-    you have not been yet.</p>
-    <p class="keys">Move: WASD or arrow keys — or click any cell to walk there.<br>
-    P pause &nbsp;·&nbsp; R restart level &nbsp;·&nbsp; M mute</p>
-    <button id="btn-start" type="button">LIGHT THE LANTERN</button>`;
-}
+$('btn-next').addEventListener('click', () => {
+  showScreen('playing');
+  game.nextLevel();
+  game.lastTs = performance.now();
+  cancelAnimationFrame(game.raf);
+  game.raf = requestAnimationFrame((t) => game.loop(t));
+});
 
-function levelDoneHtml(snap, entry) {
-  return `
-    <h2>LEVEL ${entry.level} CLEAR</h2>
-    <p class="big">Time ${fmtTime(entry.seconds * 1000)} &nbsp;·&nbsp; ${entry.steps} steps &nbsp;·&nbsp; embers ${entry.embers}</p>
-    <p>Time + step bonus: <b>+${entry.bonus}</b> &nbsp;·&nbsp; Score: <b>${snap.score}</b></p>
-    <button id="btn-next" type="button">NEXT MAZE</button>`;
-}
+$('btn-again').addEventListener('click', () => {
+  showScreen('playing');
+  game.startGame();
+});
 
-function winHtml(snap) {
-  const rows = snap.runLog.map((e) =>
-    `<div>Level ${e.level}: ${fmtTime(e.seconds * 1000)} · ${e.steps} steps · embers ${e.embers} · +${e.bonus}</div>`).join('');
-  return `
-    <h2>YOU ESCAPED!</h2>
-    <p class="big">All four mazes cleared.</p>
-    ${rows}
-    <p>Total time <b>${fmtTime(snap.timeMs)}</b> · total steps <b>${snap.steps}</b> · final score <b>${snap.score}</b></p>
-    <button id="btn-again" type="button">PLAY AGAIN</button>`;
-}
+$('btn-title').addEventListener('click', () => {
+  showTitle();
+});
 
-function updateHud(snap) {
-  $('hud-time').textContent = fmtTime(snap.timeMs);
-  $('hud-steps').textContent = String(snap.steps);
-  $('hud-embers').textContent = `${snap.embersGot} / ${snap.embersTotal}`;
-  $('hud-level').textContent = `${snap.level} / ${snap.levels}`;
-  $('hud-score').textContent = String(snap.score);
-  $('btn-sound').textContent = snap.muted ? 'SOUND OFF' : 'SOUND ON';
-  const log = $('run-log');
-  if (snap.runLog.length === 0) {
-    log.textContent = 'No levels cleared yet.';
+$('btn-mute').addEventListener('click', (ev) => {
+  const muted = game.sounds.toggleMute();
+  ev.currentTarget.textContent = muted ? '🔇 Sound off' : '🔊 Sound on';
+});
+
+game.onClear = ({ level, bonus, best, levelMs }) => {
+  const last = level >= LEVELS.length;
+  $('clear-title').textContent = last ? 'Maze complete!' : `Level ${level} clear!`;
+  $('clear-detail').textContent =
+    `Shortest path: ${best} steps · your time: ${fmtMs(levelMs)} · bonus +${bonus} pts`;
+  $('btn-next').textContent = last ? 'See results' : 'Next level →';
+  if (last) {
+    $('btn-next').onclick = () => {
+      showScreen('victory');
+      $('victory-detail').textContent =
+        `Total time ${fmtMs(game.elapsedMs)} · ${game.moves} moves · score ${game.score}`;
+    };
   } else {
-    log.innerHTML = snap.runLog.map((e) =>
-      `<div class="done">Level ${e.level} clear — ${fmtTime(e.seconds * 1000)}, ${e.steps} steps, +${e.bonus}</div>`).join('');
+    $('btn-next').onclick = null;
   }
-}
+  showScreen('clear');
+};
 
-const game = new Game({
-  onHud: updateHud,
-  onLevelDone: (snap, entry) => showOverlay(levelDoneHtml(snap, entry)),
-  onWin: (snap) => showOverlay(winHtml(snap)),
-  onPause: (paused) => {
-    if (paused) {
-      showOverlay(`<h2>PAUSED</h2><p>Take a breath. The lantern is still lit.</p>
-        <button id="btn-resume" type="button">RESUME</button>`);
-    } else {
-      hideOverlay();
-    }
-  },
-});
+game.onWin = ({ ms, score, moves }) => {
+  $('victory-detail').textContent =
+    `Total time ${fmtMs(ms)} · ${moves} moves · score ${score}`;
+};
 
-overlayCard.addEventListener('click', (ev) => {
-  const id = ev.target.id;
-  if (id === 'btn-start' || id === 'btn-again') {
-    game.start();
-    hideOverlay();
-  } else if (id === 'btn-next') {
-    game.nextLevel();
-    hideOverlay();
-  } else if (id === 'btn-resume') {
-    game.togglePause();
-  }
-});
-
-$('btn-restart').addEventListener('click', () => {
-  game.restartLevel();
-  hideOverlay();
-});
-$('btn-sound').addEventListener('click', () => game.toggleMute());
-
+// Keyboard: arrows/WASD move, Enter starts.
+const KEYS = {
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  KeyW: [0, -1],
+  KeyS: [0, 1],
+  KeyA: [-1, 0],
+  KeyD: [1, 0],
+};
 window.addEventListener('keydown', (ev) => {
-  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(ev.key)) {
-    ev.preventDefault();
-  }
-  if (ev.key === 'Enter' && !overlay.classList.contains('hidden')) {
-    const btn = overlayCard.querySelector('button');
-    if (btn) btn.click();
+  if (ev.code === 'Enter' && game.screen === 'title') {
+    $('btn-start').click();
     return;
   }
-  game.keyDown(ev.key);
-});
-window.addEventListener('keyup', (ev) => game.keyUp(ev.key));
-
-board.addEventListener('click', (ev) => {
-  const rect = board.getBoundingClientRect();
-  const scaleX = board.width / rect.width;
-  const scaleY = board.height / rect.height;
-  const x = (ev.clientX - rect.left) * scaleX;
-  const y = (ev.clientY - rect.top) * scaleY;
-  const { x: ox, y: oy, cs } = renderer.origin(game);
-  const c = Math.floor((x - ox) / cs);
-  const r = Math.floor((y - oy) / cs);
-  game.clickCell(r, c);
+  const dir = KEYS[ev.code];
+  if (!dir) return;
+  ev.preventDefault();
+  game.path = [];
+  game.step(dir[0], dir[1]);
 });
 
-showOverlay(titleHtml());
-updateHud(game.snapshot());
+// Mouse: click a floor cell to walk there; click the canvas anywhere.
+$('board').addEventListener('click', (ev) => {
+  const rect = ev.currentTarget.getBoundingClientRect();
+  const scaleX = ev.currentTarget.width / rect.width;
+  const scaleY = ev.currentTarget.height / rect.height;
+  const cx = Math.floor(((ev.clientX - rect.left) * scaleX) / TILE);
+  const cy = Math.floor(((ev.clientY - rect.top) * scaleY) / TILE);
+  game.clickTo(cx, cy);
+});
 
-// Debug handle for automated play-testing (read-only state for tests).
-window.__emberGame = game;
-window.__emberRenderer = renderer;
-
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(100, now - last);
-  last = now;
-  game.update(dt);
-  renderer.draw(game, now);
-  requestAnimationFrame(frame);
+// On-screen arrows for mouse-only play.
+for (const [id, dx, dy] of [
+  ['pad-up', 0, -1],
+  ['pad-down', 0, 1],
+  ['pad-left', -1, 0],
+  ['pad-right', 1, 0],
+]) {
+  $(id).addEventListener('click', () => {
+    game.path = [];
+    game.step(dx, dy);
+  });
 }
-requestAnimationFrame(frame);
+
+showTitle();
